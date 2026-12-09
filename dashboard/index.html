@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Launch Radar</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main class="wrap">
+  <header class="top">
+    <div class="brand">
+      <span class="logo" aria-hidden="true"></span>
+      <div>
+        <h1>Token Launch Radar</h1>
+        <p class="sub">Pre-token protocols ranked by a fitted implied value · snapshot <span id="asof">…</span></p>
+      </div>
+    </div>
+    <div class="kpis" id="kpis" aria-label="Key figures"></div>
+  </header>
+
+  <details class="method" id="method"></details>
+
+  <section class="filters" aria-label="Filters">
+    <div class="field grow">
+      <label for="q">Search</label>
+      <input id="q" type="search" placeholder="Name, slug or chain" autocomplete="off">
+    </div>
+    <div class="field">
+      <label for="cat">Category</label>
+      <select id="cat"><option value="all">All categories</option></select>
+    </div>
+    <div class="field">
+      <label for="chain">Chain</label>
+      <select id="chain"><option value="all">All chains</option></select>
+    </div>
+    <div class="field">
+      <label for="minTvl">Minimum TVL</label>
+      <select id="minTvl">
+        <option value="0">Any TVL</option>
+        <option value="10000000">$10M+</option>
+        <option value="50000000">$50M+</option>
+        <option value="250000000">$250M+</option>
+        <option value="1000000000">$1B+</option>
+      </select>
+    </div>
+    <label class="toggle"><input id="farmOnly" type="checkbox" checked> Farmable only</label>
+    <label class="toggle"><input id="wlOnly" type="checkbox"> Watchlist only</label>
+  </section>
+
+  <div class="tablewrap">
+    <table id="board">
+      <thead>
+        <tr>
+          <th data-k="rank" scope="col">Rank</th>
+          <th data-k="name" scope="col">Protocol</th>
+          <th data-k="category" scope="col">Category</th>
+          <th data-k="tvl_usd" scope="col">TVL</th>
+          <th data-k="change_7d" scope="col">7d</th>
+          <th data-k="age_days" scope="col">Age</th>
+          <th data-k="implied_value_usd" scope="col">Implied value</th>
+          <th scope="col">Farm plan</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+
+  <footer class="foot" id="foot"></footer>
+</main>
+
+<div class="modal hidden" id="modal">
+  <div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="Protocol detail"></div>
+</div>
+
+<script src="zzdata.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

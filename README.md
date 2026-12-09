@@ -1,0 +1,115 @@
+# Token Launch Radar
+
+A program/v1 entry for **make.fun token-radar-01**. It reads the sealed DefiLlama protocol snapshot,
+fits a value model at run time, and ranks every pre-token protocol by the implied value of the token
+it has not launched yet. The dashboard is a static page: no framework, no network, no build step.
+
+## What is fitted, and when
+
+Nothing is baked in. On every run `lib/model.ts` fits the model from the snapshot's own figures:
+
+1. **Size curve.** On protocols that already trade (`mcap_usd > 0`), it regresses
+   `log10(mcap) = a + b·log10(tvl)` with a Huber M-estimator (IRLS, c = 1.345, scale
+   `1.4826·median|r|`). The fit is robust: a few extreme market caps do not drag the line.
+2. **Growth term.** The 7-day TVL change is clamped to [-60, 120] and z-standardized over the live
+   set; its Huber slope against the size-curve residuals gives `growthTerm(g)`, clamped to ±0.9 log10.
+3. **Age term.** For live protocols with a listing date, `log10(days + 1)` is z-standardized and its
+   Huber slope against the residuals gives `ageTerm(days)`, clamped to ±0.8 log10.
+4. **Category prior.** The median residual of each category is shrunk by `n / (n + 5)` (categories
+   with at least 5 live protocols only) and clamped to ±0.6 log10.
+
+A pre-token protocol is scored with the same curve:
+
+```
+fitted = a + b·log10(max(tvl, 1)) + growthTerm + ageTerm + categoryPrior
+implied_value_usd = max(1, round(10^fitted × (farmable ? 1 : 0.02)))
+```
+
+Rows are ranked by implied value, strongest first (ties by slug).
+
+## Two held-out checks
+
+The model reports two seeded held-out estimates of its own error. For each seed (20261114 and 90210)
+it shuffles the live protocols with the specified LCG, refits the size curve on one half, and takes
+the median absolute error of `log10(mcap)` on the other half. The dashboard shows both as
+"held-out MAE … log10"; the average appears in the KPI strip as `±0.60 log10`-style.
+
+## Farmability is a rule, not a name list
+
+A protocol is **not farmable** when any of these hold:
+
+- its category is `CEX`, `Bridge`, `Canonical Bridge`, `Liquid Staking`, `Liquid Restaking` or
+  `Restaked BTC`;
+- its name contains a whole word `wrapped`, `staked` or `staking` (any case);
+- its name ends in a lowercase version marker ` v<digits>` or in ` 2.0`.
+
+Non-farmable rows still appear — they are context for the token supply — but are ranked at **2%**
+weight, dimmed in the table, and given three context steps instead of a farm plan.
+
+## The watchlist is a floor, not a ceiling
+
+The snapshot's 40-slug watchlist is where the house's own reading started, not where the radar stops.
+The board ranks **614 pre-token protocols** (every protocol with no market cap), which covers all 40
+watchlist slugs and adds the 574 below the floor that the watchlist leaves out. The 128 live-token
+protocols are set aside: their market caps are facts, not model outputs.
+
+## Dashboard
+
+`dashboard/index.html` + `app.css` + `app.js` read `zzdata.js` (`window.RADAR`) and render:
+
+- a KPI strip: rows ranked, watchlist coverage, farmable count, average held-out MAE;
+- a collapsible **How the value is fitted** panel with the actual coefficients, R², residual sd,
+  growth slope per percentage point, age slope per log10 day, category count, both held-out MAEs,
+  the generated note and the strongest category priors;
+- filters for free text (name/slug/chain), category, chain, minimum TVL, farmable-only (on by
+  default) and watchlist-only;
+- a sticky-header sortable table with rank, protocol (+ watchlist star), category, TVL, signed 7d
+  change, age and a cyan implied-value column;
+- a detail sheet for any row: rank, chains, TVL, 7d, age, fitted log10 mcap, the full implied value,
+  a plain-words fitted-value breakdown, the ordered farm plan with cost/time, and Prev/Next across
+  the currently filtered list. Backdrop click and Escape close it.
+
+The page sets every data value with `textContent`; no `innerHTML` is used for data and there are no
+`http(s)` URLs anywhere in the HTML, CSS or JS.
+
+## Files
+
+```
+lib/model.ts            snapshot parsing, Huber fit, terms, priors, farm plans, board gate
+main.ts                 reads --input, writes board.json, zzdata.js, dashboard/, screenshots/, dossier.json
+dashboard/index.html    static structure
+dashboard/app.css       dark hand-made theme
+dashboard/app.js        vanilla ES2022 renderer
+dashboard/zzdata.js     written by main.ts (window.RADAR)
+vendor/makefun-board.ts the make.fun dossier library (not modified)
+screenshots/            three PNGs: the board, a detail sheet and a filtered view
+```
+
+## Run
+
+```sh
+mkdir -p out
+MAKEFUN_OUTPUT_DIR=out node main.ts --input /path/to/snapshot.json
+```
+
+`--input` may be the JSON file or its directory (default `/input`). The output directory may also be
+passed as `--output`. The run writes:
+
+- `out/board.json` — `{ "rows": [...] }`, the full ranked board;
+- `out/zzdata.js` and `out/dashboard/zzdata.js` — the same data as `window.RADAR = { radar, rows }`;
+- `out/dashboard/` — `index.html`, `app.css`, `app.js`, `zzdata.js`;
+- `out/screenshots/` — at least three PNGs;
+- `out/dossier.json` — built with the vendored `buildDossier`.
+
+## Verify
+
+```sh
+mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input /root/makefun/token-radar-01-kit/input/snapshot.json
+node --check dashboard/app.js
+```
+
+The program exits 0 and prints a two-line summary. `boardIssue` is checked before anything is
+written, so a board that misses a watchlist slug, breaks the rank order or carries a malformed farm
+step fails the run instead of shipping. `node --check` proves the dashboard JS parses. The top of the
+board is farmable lending, DEX and yield protocols (Ethena USDe, Aave V3, Morpho Blue, SparkLend,
+Uniswap V3 among them), never a CEX or a bridge.
