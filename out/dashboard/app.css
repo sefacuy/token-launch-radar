@@ -152,6 +152,21 @@ td.implied { color: var(--cyan); font-weight: 650; }
 .pname { font-weight: 600; }
 .wl-star { margin-left: 7px; color: var(--amber); font-size: 13px; }
 
+/* confidence: a quiet dot after the name — green tight, amber moderate, red wide */
+.conf-dot {
+  display: inline-block; flex: none; width: 7px; height: 7px; margin-left: 7px;
+  border-radius: 50%; background: var(--muted); opacity: 0.85; vertical-align: 1px;
+}
+.conf-dot.tight { background: var(--green); }
+.conf-dot.moderate { background: var(--amber); }
+.conf-dot.wide { background: var(--red); }
+.conf-note {
+  display: flex; align-items: baseline; gap: 8px; margin-top: 10px;
+  padding-top: 8px; border-top: 1px dotted var(--line-soft);
+  color: var(--muted); font-size: 12.5px; line-height: 1.6;
+}
+.conf-note .conf-dot { margin-left: 0; margin-top: 0.45em; }
+
 /* ---- chips and buttons ---- */
 .chip {
   display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px;

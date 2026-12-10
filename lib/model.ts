@@ -72,6 +72,10 @@ export interface BoardRow {
   farmable: boolean;
   on_watchlist: boolean;
   fitted_log10_mcap: number;
+  /** How far the fitted value sits from the size curve alone: tight, moderate or wide. */
+  confidence: 'tight' | 'moderate' | 'wide';
+  /** The absolute log10 gap between the fitted value and the size curve alone. */
+  confidence_gap: number;
   implied_value_usd: number;
   farm_steps: string[];
 }
@@ -219,9 +223,24 @@ function budgetFor(tvl: number): { lo: number; hi: number; budget: number } {
 
 const usd = (n: number): string => `$${Math.round(n).toLocaleString('en-US')}`;
 
-/** One farm step as a string inside the gate's 20..600 character window. */
-function step(text: string, cost: string, time: string): string {
-  let s = `${text} Cost: ${cost}. Time: ${time}.`;
+/**
+ * The gas a single step should budget, in whole dollars, derived from the protocol's TVL: a busier,
+ * larger venue carries dearer blocks. $2 at $1M TVL, $5 at $100M, $8 at $10B, capped at $18.
+ */
+function gasUsd(tvl: number): number {
+  const log = Math.log10(Math.max(tvl, 1e6));
+  return Math.round(clamp(2 + (log - 6) * 1.5, 2, 18));
+}
+
+/**
+ * One farm step as a string inside the gate's 20..600 character window. The cost is a whole-dollar
+ * estimate derived from the row's TVL (position plus gas), and the time carries both a duration and
+ * a cadence so each step says how often it repeats.
+ */
+function step(text: string, costUsd: number, minutes: number, cadence: string): string {
+  const cost = costUsd <= 0 ? 'nothing at risk' : `about ${usd(costUsd)}`;
+  const time = minutes <= 0 ? 'no time' : `about ${minutes} min`;
+  let s = `${text} Cost: ${cost}. Time: ${time}, ${cadence}.`;
   if (s.length > 600) s = `${s.slice(0, 597)}...`;
   if (s.length < 20) s = `${s} Hold the position and check the protocol's own page.`;
   return s;
@@ -255,24 +274,28 @@ export function farmSteps(p: SnapshotProtocol, age: number | null, farmable: boo
     return [
       step(
         `${p.name} is ${why}, not a launch candidate: its TVL is context only and the model ranks it at 2% weight.`,
-        'nothing to deploy here',
-        '0 minutes',
+        0,
+        0,
+        'no position to hold',
       ),
       step(
         `No farming position is advised: a CEX, bridge or wrapped asset is a venue or a derivative, not a protocol expected to issue its own token.`,
-        'no capital at risk from this plan',
-        '0 minutes',
+        0,
+        0,
+        'no action',
       ),
       step(
         `Spend the time on the farmable rows instead, starting with the lending, DEX and yield protocols at the top of this board.`,
-        'no capital needed to compare',
-        '5 minutes',
+        0,
+        5,
+        'once, at reading time',
       ),
     ];
   }
 
   const chain = p.chains.length > 0 ? p.chains[0]! : 'its main chain';
   const band = budgetFor(p.tvl_usd);
+  const gas = gasUsd(p.tvl_usd);
   const name = p.name;
   const category = (p.category ?? '').toLowerCase();
   const steps: string[] = [];
@@ -280,92 +303,104 @@ export function farmSteps(p: SnapshotProtocol, age: number | null, farmable: boo
   steps.push(
     step(
       `Use a fresh wallet that holds only the funds you plan to farm, keep its seed phrase offline, and give ${name} a ${usd(band.budget)} budget inside this size band of ${usd(band.lo)}-${usd(band.hi)}.`,
-      'under $5 of gas for the first transaction',
-      '10 minutes',
+      gas,
+      10,
+      'one-off setup',
     ),
   );
 
   if (category.includes('lending') || category.includes('cdp') || category.includes('collateral')) {
     steps.push(
       step(
-        `Supply ${usd(band.budget)} of USDC to ${name} on ${chain} as collateral and keep the position open.`,
-        `the ${usd(band.budget)} position plus about $6 of gas`,
-        '15 minutes',
+        `Supply exactly ${usd(band.budget)} of USDC to ${name} on ${chain} as collateral, then confirm the receipt token in the wallet.`,
+        band.budget + gas,
+        15,
+        'one-off',
       ),
     );
     steps.push(
       step(
-        `Borrow at most half of the supplied value against that collateral and keep the health factor above 1.5.`,
-        'no extra capital, but review the health factor weekly',
-        '10 minutes, then weekly',
+        `Borrow no more than ${usd(Math.round(band.budget / 2))} against that collateral, keep the health factor above 1.5 and re-check it every week.`,
+        gas,
+        10,
+        'weekly review',
       ),
     );
   } else if (category.includes('dex')) {
     steps.push(
       step(
-        `Make one swap of at least ${usd(band.lo)} on ${name} on ${chain} each week so the wallet has recurring volume.`,
-        `${usd(band.lo)} of swap volume and about $3 of gas a week`,
-        '10 minutes a week',
+        `Swap at least ${usd(band.lo)} through ${name} on ${chain} every week so the wallet keeps recurring on-chain volume.`,
+        band.lo + gas,
+        10,
+        'every week',
       ),
     );
     steps.push(
       step(
-        `Provide ${usd(band.budget)} of liquidity to ${name}'s main pool on ${chain} and keep the LP position open.`,
-        `the ${usd(band.budget)} position plus about $8 of gas`,
-        '20 minutes',
+        `Add ${usd(band.budget)} of liquidity to ${name}'s deepest pool on ${chain} and leave the LP position open.`,
+        band.budget + gas,
+        20,
+        'one-off',
       ),
     );
   } else if (category.includes('liquid') || category.includes('yield') || category.includes('staking') || category.includes('restak')) {
     steps.push(
       step(
         `Deposit ${usd(band.budget)} of the relevant staking or yield asset into ${name} on ${chain} and keep the receipt token.`,
-        `the ${usd(band.budget)} position plus about $5 of gas`,
-        '15 minutes',
+        band.budget + gas,
+        15,
+        'one-off',
       ),
     );
     steps.push(
       step(
-        `Compound the rewards back into ${name} once a month so the position keeps growing.`,
-        'about $3 of gas a month',
-        '10 minutes a month',
+        `Compound the rewards back into ${name} once a month so the position keeps compounding.`,
+        gas,
+        10,
+        'every month',
       ),
     );
   } else {
     steps.push(
       step(
-        `Use ${name}'s core product on ${chain} with a ${usd(band.budget)} position and keep it open.`,
-        `the ${usd(band.budget)} position plus about $6 of gas`,
-        '15 minutes',
+        `Use ${name}'s core product on ${chain} with a ${usd(band.budget)} position and leave it open.`,
+        band.budget + gas,
+        15,
+        'one-off',
       ),
     );
     steps.push(
       step(
-        `Repeat one qualifying action every week so the activity counts in more than one snapshot.`,
-        'about $2 of gas a week',
-        '10 minutes a week',
+        `Repeat one qualifying action through ${name} every week so the activity lands in more than one snapshot.`,
+        gas,
+        10,
+        'every week',
       ),
     );
   }
 
   steps.push(
     step(
-      `The protocol's TVL moved ${changeText(p.change_7d)} over the last 7 days; size the position so a repeat of that move does not force an exit.`,
-      'no extra cost, just a smaller position if the trend is down',
-      '5 minutes to review',
+      `TVL moved ${changeText(p.change_7d)} over the last 7 days; size the position so a repeat of that move cannot force an exit.`,
+      0,
+      5,
+      'each snapshot',
     ),
   );
   steps.push(
     step(
-      `${name} has run ${ageText(age)} without a token; keep the position live across at least one more monthly snapshot to qualify for any launch.`,
-      'the position stays deployed',
-      'one month or more',
+      `${name} has run ${ageText(age)} without a token; keep the position live across at least one more monthly snapshot.`,
+      0,
+      5,
+      'monthly check-in',
     ),
   );
   steps.push(
     step(
-      `Before withdrawing, open ${name}'s own site for any points or claim page, never pay to claim, then unwind and record the exit in a farm log.`,
-      'no fee to check, and never pay to claim',
-      '15 minutes',
+      `Before withdrawing, open ${name}'s own site for any points or claim page, never pay to claim, then unwind and log the exit.`,
+      gas,
+      15,
+      'on exit',
     ),
   );
   return steps;
@@ -464,15 +499,22 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
 
   const scored = pre.map((p) => {
     const age = ageDays(snapshot.as_of, p.listed_at);
+    const logTvl = Math.log10(Math.max(p.tvl_usd, 1));
+    const sizeValue = a + b * logTvl;
     const fitted =
-      a +
-      b * Math.log10(Math.max(p.tvl_usd, 1)) +
+      sizeValue +
       growthTerm(p.change_7d) +
       ageTerm(age) +
       (priors.get(p.category ?? '')?.prior ?? 0);
     const farmable = isFarmable(p);
     const implied = Math.max(1, Math.round(10 ** fitted * (farmable ? 1 : 0.02)));
-    return { p, age, fitted, farmable, implied };
+    // The size curve carries a residual sd; a fitted value within a tenth of that sd leans on the
+    // curve alone, within a third of it leans on the growth, age and category terms a little, and
+    // beyond that leans on them for most of its value, which is the thinner evidence.
+    const gap = Math.abs(fitted - sizeValue);
+    const scale = residSd > 0 ? residSd : 0.5;
+    const confidence: BoardRow['confidence'] = gap <= 0.1 * scale ? 'tight' : gap <= 0.3 * scale ? 'moderate' : 'wide';
+    return { p, age, fitted, farmable, implied, gap, confidence };
   });
   scored.sort((x, y) => y.implied - x.implied || (x.p.slug < y.p.slug ? -1 : x.p.slug > y.p.slug ? 1 : 0));
 
@@ -488,6 +530,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     farmable: s.farmable,
     on_watchlist: watch.has(s.p.slug),
     fitted_log10_mcap: Math.round(s.fitted * 1e4) / 1e4,
+    confidence: s.confidence,
+    confidence_gap: Math.round(s.gap * 1e4) / 1e4,
     implied_value_usd: s.implied,
     farm_steps: farmSteps(s.p, s.age, s.farmable),
   }));
@@ -625,6 +669,12 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
     }
     if (!Number.isSafeInteger(row.implied_value_usd) || row.implied_value_usd <= 0) {
       return `${row.slug} has implied value ${row.implied_value_usd}`;
+    }
+    if (row.confidence !== 'tight' && row.confidence !== 'moderate' && row.confidence !== 'wide') {
+      return `${row.slug} has confidence ${String(row.confidence)}`;
+    }
+    if (!Number.isFinite(row.confidence_gap) || row.confidence_gap < 0) {
+      return `${row.slug} has a confidence gap of ${String(row.confidence_gap)}`;
     }
   }
   return null;

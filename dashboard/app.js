@@ -67,6 +67,29 @@
     return days >= 365 ? `${(days / 365).toFixed(1)}y` : `${Math.round(days)}d`;
   }
 
+  // How far a row's fitted value sits from the size curve, in the model's own words. The thresholds
+  // match lib/model.ts: a tenth of the residual sd is tight, a third is moderate, beyond is wide.
+  const CONFIDENCE = {
+    tight: {
+      label: 'tight',
+      note: 'the size curve alone explains the value',
+    },
+    moderate: {
+      label: 'moderate',
+      note: 'the growth, age and category terms move it a little off the curve',
+    },
+    wide: {
+      label: 'wide',
+      note: 'the growth, age and category terms supply most of the value',
+    },
+  };
+
+  function confidenceOf(row) {
+    const key = row.confidence === 'tight' || row.confidence === 'wide' ? row.confidence : 'moderate';
+    const gap = Number(row.confidence_gap);
+    return { key, gap: Number.isFinite(gap) ? gap : null, ...CONFIDENCE[key] };
+  }
+
   /** One element with attributes, dataset, text and children. Never sets HTML from data. */
   function el(tag, attrs, ...children) {
     const node = document.createElement(tag);
@@ -227,6 +250,7 @@
     state.visible = list;
     const frag = document.createDocumentFragment();
     for (const r of list) {
+      const conf = confidenceOf(r);
       const changeCell = r.change_7d === null
         ? el('td', { class: 'num muted', text: '—' })
         : el('td', {
@@ -237,6 +261,11 @@
         el('td', { class: 'num', text: String(r.rank) }),
         el('td', null,
           el('span', { class: 'pname', text: r.name }),
+          el('span', {
+            class: `conf-dot ${conf.key}`,
+            title: `Confidence ${conf.label}: the fitted value sits ${conf.gap === null ? 'n/a' : conf.gap.toFixed(2)} log10 from the size curve`,
+            'aria-label': `Confidence ${conf.label}`,
+          }),
           r.on_watchlist ? el('span', { class: 'wl-star', title: 'On the watchlist', text: '★' }) : null),
         el('td', null, el('span', { class: 'chip cat', text: r.category ?? 'Other' })),
         el('td', { class: 'num', text: fmtUsd(r.tvl_usd) }),
@@ -270,15 +299,18 @@
     const logTvl = Math.log10(Math.max(row.tvl_usd, 1));
     const sizeValue = STATS.size_intercept + STATS.size_slope * logTvl;
     const change = row.change_7d === null ? 0 : clamp(row.change_7d, -60, 120);
-    const z = STATS.growth_sd > 0 ? (change - STATS.growth_mean) / STATS.growth_sd : 0;
-    const growthAdd = clamp(STATS.growth_slope * clamp(z, -3, 3), -0.9, 0.9);
-    const ageAdd = row.age_days === null || STATS.age_sd <= 0
+    const growthZ = STATS.growth_sd > 0 ? (change - STATS.growth_mean) / STATS.growth_sd : 0;
+    const growthAdd = clamp(STATS.growth_slope * clamp(growthZ, -3, 3), -0.9, 0.9);
+    const ageZ = row.age_days === null || STATS.age_sd <= 0
       ? 0
-      : clamp(STATS.age_slope * (Math.log10(row.age_days + 1) - STATS.age_mean), -0.8, 0.8);
+      : (Math.log10(row.age_days + 1) - STATS.age_mean) / STATS.age_sd;
+    const ageAdd = row.age_days === null ? 0 : clamp(STATS.age_slope * ageZ, -0.8, 0.8);
     const prior = priorFor(row.category);
     const priorAdd = prior === null ? 0 : prior.prior;
-    const residual = row.fitted_log10_mcap - (sizeValue + growthAdd + ageAdd + priorAdd);
-    return { sizeValue, growthAdd, ageAdd, prior, priorAdd, residual };
+    const total = Number(row.fitted_log10_mcap);
+    const residual = total - (sizeValue + growthAdd + ageAdd + priorAdd);
+    const scale = STATS.resid_sd > 0 ? STATS.resid_sd : 0.5;
+    return { sizeValue, growthAdd, growthZ, ageAdd, ageZ, prior, priorAdd, total, residual, scale };
   }
 
   function fact(label, value) {
@@ -306,11 +338,13 @@
     const chips = el('div', { class: 'chips' },
       (row.chains || []).map((c) => el('span', { class: 'chip chain', text: c })));
 
+    const conf = confidenceOf(row);
     const facts = el('div', { class: 'facts' },
       fact('TVL', fmtUsd(row.tvl_usd)),
       fact('7d change', fmtPct(row.change_7d)),
       fact('Age', fmtAge(row.age_days)),
-      fact('Fitted log10 mcap', Number(row.fitted_log10_mcap).toFixed(3)));
+      fact('Fitted log10 mcap', b.total.toFixed(3)),
+      fact('Confidence', `${conf.label}${conf.gap === null ? '' : ` (${conf.gap.toFixed(2)} log10)`}`));
 
     const big = el('div', { class: 'big-implied' },
       el('span', { class: 'muted', text: 'Implied value' }),
@@ -319,40 +353,59 @@
 
     const breakdownRows = el('ul', { class: 'breakdown' },
       el('li', null,
-        el('span', { text: `Size curve: ${fmtUsd(row.tvl_usd)} of TVL implies this log10 mcap on the fitted line.` }),
+        el('span', { text: `Size curve alone: ${fmtUsd(row.tvl_usd)} of TVL maps to ${b.sizeValue.toFixed(3)} log10 mcap on the fitted line, before any other term.` }),
         el('b', { text: b.sizeValue.toFixed(3) })),
       el('li', null,
         el('span', {
           text: row.change_7d === null
-            ? 'Growth: no 7-day figure on record, so it adds 0.000 log10.'
-            : `Growth: a 7d move of ${fmtPct(row.change_7d)} adds ${signed(b.growthAdd, 3)} log10.`,
+            ? 'Growth term: no 7-day figure on record, so the term adds 0.000 log10.'
+            : `Growth term: the ${fmtPct(row.change_7d)} 7-day move is z = ${signed(b.growthZ, 2)}, worth ${signed(b.growthAdd, 3)} log10 at ${signed(STATS.growth_slope, 4)} per pct point.`,
         }),
         el('b', { text: signed(b.growthAdd, 3) })),
       el('li', null,
         el('span', {
           text: row.age_days === null
-            ? 'Age: an unrecorded listing date adds 0.000 log10.'
-            : `Age: ${intl.format(row.age_days)} days without a token adds ${signed(b.ageAdd, 3)} log10.`,
+            ? 'Age term: an unrecorded listing date adds 0.000 log10.'
+            : `Age term: ${intl.format(row.age_days)} days without a token is z = ${signed(b.ageZ, 2)}, worth ${signed(b.ageAdd, 3)} log10 at ${signed(STATS.age_slope, 5)} per log10 day.`,
         }),
         el('b', { text: signed(b.ageAdd, 3) })),
       el('li', null,
         el('span', {
           text: b.prior === null
-            ? `Category prior: ${row.category ?? 'this category'} has no fitted prior, so it adds 0.000 log10.`
-            : `Category prior: ${b.prior.category} adds ${signed(b.priorAdd, 3)} log10 (${b.prior.n} live protocols).`,
+            ? `Category prior: ${row.category ?? 'this category'} has fewer than five live peers, so the prior adds 0.000 log10.`
+            : `Category prior: ${b.prior.category} adds ${signed(b.priorAdd, 3)} log10, the shrunk median residual of ${b.prior.n} live protocols.`,
         }),
         el('b', { text: signed(b.priorAdd, 3) })),
       el('li', null,
-        el('span', { text: 'Residual: what the fitted line leaves after those terms.' }),
-        el('b', { text: signed(b.residual, 3) })),
+        el('span', { text: 'Fitted total: the size curve plus the three terms, before the farmability weight.' }),
+        el('b', { text: b.total.toFixed(3) })),
+    );
+
+    if (Math.abs(b.residual) >= 0.0005) {
+      breakdownRows.appendChild(
+        el('li', null,
+          el('span', { text: 'Rounding drift: what four-decimal rounding leaves after the terms are summed.' }),
+          el('b', { text: signed(b.residual, 3) })),
+      );
+    }
+
+    const confidencePct = conf.gap === null ? null : Math.round((conf.gap / b.scale) * 100);
+    const confidenceNote = el('p', { class: 'conf-note' },
+      el('span', { class: `conf-dot ${conf.key}` }),
+      el('span', {
+        text: conf.gap === null
+          ? `Confidence ${conf.label}: ${conf.note}.`
+          : `Confidence ${conf.label}: the fitted value sits ${conf.gap.toFixed(3)} log10 from the size curve alone, about ${confidencePct}% of the model's ${b.scale.toFixed(3)} log10 residual sd, so ${conf.note}.`,
+      }),
     );
 
     const breakdown = el('section', { class: 'section' },
       el('h3', { text: 'Fitted-value breakdown' }),
       breakdownRows,
+      confidenceNote,
       row.farmable
-        ? el('p', { class: 'model-note', text: `Sum: ${row.fitted_log10_mcap.toFixed(3)} log10 before the farmability weight, which is 100% for this row.` })
-        : el('p', { class: 'model-note', text: `Sum: ${row.fitted_log10_mcap.toFixed(3)} log10, then ranked at 2% weight because this is not a farmable launch candidate.` }),
+        ? el('p', { class: 'model-note', text: `Sum: ${b.total.toFixed(3)} log10 before the farmability weight, which is 100% for this row.` })
+        : el('p', { class: 'model-note', text: `Sum: ${b.total.toFixed(3)} log10, then ranked at 2% weight because this is not a farmable launch candidate.` }),
     );
 
     const steps = Array.isArray(row.farm_steps) ? row.farm_steps : [];

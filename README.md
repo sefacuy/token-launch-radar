@@ -38,6 +38,12 @@ it shuffles the live protocols with the specified LCG, refits the size curve on 
 the median absolute error of `log10(mcap)` on the other half. The dashboard shows both as
 "held-out MAE … log10"; the average appears in the KPI strip as `±0.60 log10`-style.
 
+The split is deterministic — a 32-bit LCG (`s = (s·1664525 + 1013904223) mod 2^32`) draws a fresh
+index ordering, so anyone rerunning the file gets the same two numbers — and the median rather than
+the mean is reported so a single extreme market cap cannot dominate the error estimate. Two seeds,
+not one, show how much a single half-split moves the figure: 0.595 and 0.615 log10 on the 128 live
+protocols, which is why the page quotes the average and never a single split.
+
 ## Farmability is a rule, not a name list
 
 A protocol is **not farmable** when any of these hold:
@@ -67,11 +73,14 @@ protocols are set aside: their market caps are facts, not model outputs.
   the generated note and the strongest category priors;
 - filters for free text (name/slug/chain), category, chain, minimum TVL, farmable-only (on by
   default) and watchlist-only;
-- a sticky-header sortable table with rank, protocol (+ watchlist star), category, TVL, signed 7d
-  change, age and a cyan implied-value column;
+- a sticky-header sortable table with rank, protocol (+ watchlist star and a confidence dot: green
+  tight, amber moderate, red wide), category, TVL, signed 7d change, age and a cyan implied-value
+  column;
 - a detail sheet for any row: rank, chains, TVL, 7d, age, fitted log10 mcap, the full implied value,
-  a plain-words fitted-value breakdown, the ordered farm plan with cost/time, and Prev/Next across
-  the currently filtered list. Backdrop click and Escape close it.
+  a plain-words fitted-value breakdown with each term's z-score and slope, a confidence note giving
+  the row's distance from the size curve as a share of the model's residual sd, the ordered farm
+  plan with cost, time and cadence, and Prev/Next across the currently filtered list. Backdrop click
+  and Escape close it.
 
 The page sets every data value with `textContent`; no `innerHTML` is used for data and there are no
 `http(s)` URLs anywhere in the HTML, CSS or JS.
