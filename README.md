@@ -35,8 +35,8 @@ Rows are ranked by implied value, strongest first (ties by slug).
 
 The model reports two seeded held-out estimates of its own error. For each seed (20261114 and 90210)
 it shuffles the live protocols with the specified LCG, refits the size curve on one half, and takes
-the median absolute error of `log10(mcap)` on the other half. The dashboard shows both in the model
-card and the KPI strip as `±0.60/±0.61`-style.
+the median absolute error of `log10(mcap)` on the other half. The dashboard shows both in the method
+panel and their average in the KPI strip as `±0.60 log10`.
 
 The split is deterministic — a 32-bit LCG (`s = (s·1664525 + 1013904223) mod 2^32`) draws a fresh
 index ordering, so anyone rerunning the file gets the same two numbers — and the median rather than
@@ -61,8 +61,8 @@ single outlier. The mean sits above the 0.550 median because a handful of large 
 predicted deciles pull it up: the typical live protocol is predicted better than the average one.
 Both figures reach `radar.stats` — `kfold_mae_log10`, `kfold_folds`, `kfold_n`, `calibration` (an
 array of `{decile, n, predicted_lo, predicted_hi, mae}`), `calibration_worst_mae`,
-`calibration_worst_decile` and `calibration_overall_mae` — and the dashboard prints them in the KPI
-strip and method panel.
+`calibration_worst_decile` and `calibration_overall_mae` — and the dashboard prints a short
+calibration note in the method panel.
 
 ## Farmability is a rule, not a name list
 
@@ -87,15 +87,15 @@ protocols are set aside: their market caps are facts, not model outputs.
 
 `dashboard/index.html` + `app.css` + `app.js` read `zzdata.js` (`window.RADAR`) and render:
 
-- a KPI strip: rows ranked, watchlist coverage, farmable count, both held-out MAEs, and the worst
-  calibration-decile error;
+- a KPI strip: rows ranked, watchlist coverage, farmable count, and the two-seed average held-out
+  MAE;
 - a collapsible **How the value is fitted** panel with the actual coefficients, R², residual sd,
   growth slope per percentage point, age slope per log10 day, category count, both held-out MAEs,
-  the five-fold cross-validated MAE, the ten calibration buckets as small bars with the worst decile
-  highlighted, a category/chain coverage line, the generated note and the strongest category priors;
+  a one-line calibration note (five-fold median, mean across the ten deciles and the worst decile),
+  the generated note and the strongest category priors;
 - filters for free text (name/slug/chain), category, chain, minimum TVL, farmable-only (on by
   default) and watchlist-only;
-- a sticky-header sortable table with zebra striping and rank, protocol (+ watchlist star and a
+- a sticky-header sortable table with rank, protocol (+ watchlist star and a
   confidence dot: green tight, amber moderate, red wide), category, TVL, signed 7d change, age and a
   cyan implied-value column; a filter that matches nothing says so in the table instead of going
   blank, and points at the filters to relax;
