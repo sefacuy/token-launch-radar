@@ -41,6 +41,15 @@ export interface CategoryPrior {
   n: number;
 }
 
+/** One decile of the out-of-fold predictions and the mean absolute error inside it. */
+export interface CalibrationBucket {
+  decile: number;
+  n: number;
+  predicted_lo: number;
+  predicted_hi: number;
+  mae: number;
+}
+
 /** The fitted model's figures, as the dashboard states them. */
 export interface FitStats {
   n_live: number;
@@ -53,6 +62,14 @@ export interface FitStats {
   n_age: number;
   categories_used: number;
   holdout_mae_log10: [number, number];
+  kfold_mae_log10: number;
+  kfold_folds: number;
+  kfold_n: number;
+  calibration: CalibrationBucket[];
+  calibration_worst_mae: number;
+  calibration_worst_decile: number;
+  /** Mean absolute out-of-fold error across every decile: the like-for-like baseline for bucket MAEs. */
+  calibration_overall_mae: number;
   growth_mean: number;
   growth_sd: number;
   age_mean: number;
@@ -115,6 +132,20 @@ function mean(values: number[]): number {
   let sum = 0;
   for (const v of values) sum += v;
   return sum / values.length;
+}
+
+/** A Fisher-Yates shuffle of 0..n-1 driven by a 32-bit LCG, so every seeded split is reproducible. */
+function shuffleIndices(n: number, seed: number): number[] {
+  let s = seed >>> 0;
+  const indices = Array.from({ length: n }, (_, i) => i);
+  for (let i = n - 1; i > 0; i--) {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    const j = s % (i + 1);
+    const tmp = indices[i]!;
+    indices[i] = indices[j]!;
+    indices[j] = tmp;
+  }
+  return indices;
 }
 
 /** The population standard deviation about `mu`. */
@@ -476,15 +507,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
 
   const holdoutMae = (seed: number): number => {
     if (live.length < 4) return 0;
-    let s = seed >>> 0;
-    const indices = live.map((_, i) => i);
-    for (let i = indices.length - 1; i > 0; i--) {
-      s = (s * 1664525 + 1013904223) >>> 0;
-      const j = s % (i + 1);
-      const tmp = indices[i]!;
-      indices[i] = indices[j]!;
-      indices[j] = tmp;
-    }
+    const indices = shuffleIndices(live.length, seed);
     const half = Math.floor(indices.length / 2);
     const train = indices.slice(0, half);
     const test = indices.slice(half);
@@ -496,6 +519,60 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     return median(test.map((i) => Math.abs(ly[i]! - (ca + cb * lx[i]!))));
   };
   const holdout: [number, number] = [holdoutMae(20261114), holdoutMae(90210)];
+
+  // A second, stronger held-out check on its own seed: 5-fold cross-validation. Each fold refits the
+  // size curve on the other four and scores the fifth, so every live protocol is predicted by a curve
+  // that never saw it. It returns the out-of-fold predictions too, which the calibration buckets reuse.
+  const K_FOLDS = 5;
+  const crossValidate = (seed: number, folds: number): { mae: number; predicted: number[] } => {
+    const predicted = new Array<number>(live.length).fill(Number.NaN);
+    if (live.length < folds * 2) return { mae: 0, predicted };
+    const order = shuffleIndices(live.length, seed);
+    const errors: number[] = [];
+    for (let f = 0; f < folds; f++) {
+      const test = order.filter((_, at) => at % folds === f);
+      const train = order.filter((_, at) => at % folds !== f);
+      const [ca, cb] = huberFit(train.map((i) => lx[i]!), train.map((i) => ly[i]!));
+      for (const i of test) {
+        predicted[i] = ca + cb * lx[i]!;
+        errors.push(Math.abs(ly[i]! - predicted[i]!));
+      }
+    }
+    return { mae: median(errors), predicted };
+  };
+  const kfold = crossValidate(771103, K_FOLDS);
+  const kfoldN = kfold.predicted.filter((v) => Number.isFinite(v)).length;
+
+  // Calibration: bucket the out-of-fold predictions by decile of predicted log10 mcap and report the
+  // mean absolute error inside each bucket. A model that is right on average but wrong at the top
+  // shows one bucket far worse than the rest; the worst bucket is carried into the model card.
+  const calibration: CalibrationBucket[] = [];
+  const oof = kfold.predicted
+    .map((predicted, index) => ({ predicted, index }))
+    .filter((o) => Number.isFinite(o.predicted));
+  if (oof.length >= 10) {
+    oof.sort((x, y) => x.predicted - y.predicted);
+    const nBuckets = Math.min(10, Math.floor(oof.length / 5));
+    for (let b = 0; b < nBuckets; b++) {
+      const lo = Math.floor((b * oof.length) / nBuckets);
+      const hi = Math.floor(((b + 1) * oof.length) / nBuckets);
+      const slice = oof.slice(lo, hi);
+      if (slice.length === 0) continue;
+      const bucketMae = mean(slice.map((o) => Math.abs(ly[o.index]! - o.predicted)));
+      calibration.push({
+        decile: b + 1,
+        n: slice.length,
+        predicted_lo: Math.round(slice[0]!.predicted * 1e4) / 1e4,
+        predicted_hi: Math.round(slice[slice.length - 1]!.predicted * 1e4) / 1e4,
+        mae: Math.round(bucketMae * 1e4) / 1e4,
+      });
+    }
+  }
+  let worstBucket: CalibrationBucket | null = null;
+  for (const bucket of calibration) {
+    if (worstBucket === null || bucket.mae > worstBucket.mae) worstBucket = bucket;
+  }
+  const oofMaeMean = mean(oof.map((o) => Math.abs(ly[o.index]! - o.predicted)));
 
   const scored = pre.map((p) => {
     const age = ageDays(snapshot.as_of, p.listed_at);
@@ -537,10 +614,15 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   }));
 
   const maes = holdout.map((m) => m.toFixed(2)).join(' and ');
+  const worstText = worstBucket === null
+    ? 'too few live protocols for calibration buckets'
+    : `the out-of-fold error is worst in decile ${worstBucket.decile} at ${worstBucket.mae.toFixed(2)} log10 ` +
+      `against ${oofMaeMean.toFixed(2)} log10 on average`;
   const generatedNote =
     `Fitted at run time on ${snapshot.as_of} from ${live.length} live-token protocols: a log-log size curve ` +
     `with growth, age and category terms; ${board.length} pre-token protocols ranked and ${snapshot.watchlist.length} ` +
-    `watchlist slugs covered. Two seeded held-out fits put the median error at ${maes} log10.`;
+    `watchlist slugs covered. Two seeded half-splits put the median error at ${maes} log10, a ${K_FOLDS}-fold ` +
+    `cross-validation on seed 771103 puts it at ${kfold.mae.toFixed(2)} log10, and ${worstText}.`;
 
   const radar: Radar = {
     board,
@@ -557,6 +639,13 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       n_age: agePairs.length,
       categories_used: priors.size,
       holdout_mae_log10: holdout,
+      kfold_mae_log10: kfold.mae,
+      kfold_folds: K_FOLDS,
+      kfold_n: kfoldN,
+      calibration,
+      calibration_worst_mae: worstBucket === null ? 0 : worstBucket.mae,
+      calibration_worst_decile: worstBucket === null ? 0 : worstBucket.decile,
+      calibration_overall_mae: oofMaeMean,
       growth_mean: growthMean,
       growth_sd: growthSd,
       age_mean: ageMean,

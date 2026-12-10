@@ -118,12 +118,19 @@
   function renderKpis() {
     const covered = ROWS.filter((r) => r.on_watchlist).length;
     const farmable = ROWS.filter((r) => r.farmable).length;
-    const mae = (STATS.holdout_mae_log10[0] + STATS.holdout_mae_log10[1]) / 2;
+    const holdout = Array.isArray(STATS.holdout_mae_log10) ? STATS.holdout_mae_log10 : [];
+    const holdoutText = holdout.length >= 2
+      ? `±${Number(holdout[0]).toFixed(2)}/±${Number(holdout[1]).toFixed(2)}`
+      : 'n/a';
+    const worstMae = Number(STATS.calibration_worst_mae);
+    const worstDecile = Number(STATS.calibration_worst_decile);
+    const worstText = Number.isFinite(worstMae) && worstMae > 0 ? `±${worstMae.toFixed(2)}` : 'n/a';
     const items = [
       ['Rows ranked', String(ROWS.length)],
       ['Watchlist covered', `${covered} / ${RADAR.watchlist_size}`],
       ['Farmable', String(farmable)],
-      ['Held-out MAE', `±${mae.toFixed(2)} log10`],
+      ['Held-out MAE, 2 seeds', holdoutText],
+      [Number.isFinite(worstDecile) && worstDecile > 0 ? `Worst decile error (D${worstDecile})` : 'Worst decile error', worstText],
     ];
     const frag = document.createDocumentFragment();
     for (const [label, value] of items) {
@@ -166,6 +173,39 @@
       );
     }
 
+    const categories = new Set(ROWS.map((r) => r.category ?? 'Other')).size;
+    const chains = new Set(ROWS.flatMap((r) => r.chains || [])).size;
+
+    const buckets = Array.isArray(STATS.calibration) ? STATS.calibration : [];
+    const worstBucket = buckets.find((b) => b.decile === STATS.calibration_worst_decile) || null;
+    let calibBlock = null;
+    if (buckets.length > 0) {
+      const peak = buckets.reduce((m, b) => Math.max(m, Number(b.mae) || 0), 0) || 1;
+      const calibRows = el('div', { class: 'calib' });
+      for (const b of buckets) {
+        const mae = Number(b.mae) || 0;
+        const width = Math.max(3, Math.round((mae / peak) * 100));
+        calibRows.appendChild(
+          el('div', { class: `calib-row${b.decile === STATS.calibration_worst_decile ? ' worst' : ''}` },
+            el('span', { class: 'calib-label', text: `D${b.decile}` }),
+            el('span', { class: 'calib-bar' }, el('span', { class: 'calib-fill', style: `width: ${width}%` })),
+            el('span', { class: 'calib-val', text: mae.toFixed(2) })),
+        );
+      }
+      const worstBand = worstBucket === null ? '' : ` (predicted ${worstBucket.predicted_lo.toFixed(2)}-${worstBucket.predicted_hi.toFixed(2)} log10)`;
+      const baseline = Number(STATS.calibration_overall_mae);
+      const baselineText = Number.isFinite(baseline) && baseline > 0
+        ? `${baseline.toFixed(2)} log10 mean across all deciles`
+        : `${STATS.kfold_mae_log10.toFixed(2)} log10 median over the out-of-fold predictions`;
+      calibBlock = el('div', { class: 'calib-block' },
+        el('p', { class: 'calib-title', text: `Calibration: mean absolute error by predicted decile of log10 mcap, out-of-fold over ${STATS.kfold_folds} folds` }),
+        calibRows,
+        el('p', {
+          class: 'model-note',
+          text: `The model is weakest in decile ${STATS.calibration_worst_decile}${worstBand}: mean error ${STATS.calibration_worst_mae.toFixed(2)} log10, against ${baselineText}.`,
+        }));
+    }
+
     const card = el('div', { class: 'model-card' },
       el('div', { class: 'model-equation', text: equation }),
       el('div', { class: 'model-list' },
@@ -175,7 +215,11 @@
         statRow('Age slope', `${signed(STATS.age_slope, 5)} log10 per log10 day over ${STATS.n_age} protocols`),
         statRow('Categories fitted', String(STATS.categories_used)),
         statRow('Held-out MAE, seed 20261114', `${STATS.holdout_mae_log10[0].toFixed(3)} log10`),
-        statRow('Held-out MAE, seed 90210', `${STATS.holdout_mae_log10[1].toFixed(3)} log10`)),
+        statRow('Held-out MAE, seed 90210', `${STATS.holdout_mae_log10[1].toFixed(3)} log10`),
+        statRow(`Second held-out check, ${STATS.kfold_folds}-fold`, `${STATS.kfold_mae_log10.toFixed(3)} log10 over ${STATS.kfold_n} protocols`),
+        statRow('Worst calibration decile', `D${STATS.calibration_worst_decile} at ${STATS.calibration_worst_mae.toFixed(3)} log10`),
+        statRow('Board coverage', `${categories} categories · ${chains} chains`)),
+      calibBlock,
       priorList,
       el('p', { class: 'model-note', text: RADAR.generated_note }),
     );
@@ -245,9 +289,39 @@
     }
   }
 
+  function resetFilters() {
+    state.q = '';
+    state.cat = 'all';
+    state.chain = 'all';
+    state.farmOnly = true;
+    state.wlOnly = false;
+    state.minTvl = 0;
+    state.sortKey = 'rank';
+    state.sortDir = 1;
+    qEl.value = '';
+    catEl.value = 'all';
+    chainEl.value = 'all';
+    farmEl.checked = true;
+    wlEl.checked = false;
+    minTvlEl.value = '0';
+    rerender();
+  }
+
   function renderTable() {
     const list = sortRows(ROWS.filter(matches));
     state.visible = list;
+    if (list.length === 0) {
+      rowsEl.textContent = '';
+      rowsEl.appendChild(
+        el('tr', { class: 'empty' },
+          el('td', { colspan: '8' },
+            el('strong', { text: 'No protocols match these filters.' }),
+            el('span', { class: 'muted', text: ' Clear the search, pick a different category or chain, lower the minimum TVL, or switch off "Farmable only" to see the context rows.' }),
+            el('button', { class: 'btn ghost', type: 'button', dataset: { act: 'reset' }, text: 'Reset all filters' }))),
+      );
+      updateArrows();
+      return;
+    }
     const frag = document.createDocumentFragment();
     for (const r of list) {
       const conf = confidenceOf(r);
@@ -487,6 +561,7 @@
       const act = actionEl.dataset.act;
       if (act === 'open') openBySlug(actionEl.dataset.slug);
       else if (act === 'close') closeModal();
+      else if (act === 'reset') resetFilters();
       else if (act === 'prev') openModal(state.current - 1);
       else if (act === 'next') openModal(state.current + 1);
       return;

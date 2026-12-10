@@ -35,14 +35,34 @@ Rows are ranked by implied value, strongest first (ties by slug).
 
 The model reports two seeded held-out estimates of its own error. For each seed (20261114 and 90210)
 it shuffles the live protocols with the specified LCG, refits the size curve on one half, and takes
-the median absolute error of `log10(mcap)` on the other half. The dashboard shows both as
-"held-out MAE … log10"; the average appears in the KPI strip as `±0.60 log10`-style.
+the median absolute error of `log10(mcap)` on the other half. The dashboard shows both in the model
+card and the KPI strip as `±0.60/±0.61`-style.
 
 The split is deterministic — a 32-bit LCG (`s = (s·1664525 + 1013904223) mod 2^32`) draws a fresh
 index ordering, so anyone rerunning the file gets the same two numbers — and the median rather than
 the mean is reported so a single extreme market cap cannot dominate the error estimate. Two seeds,
 not one, show how much a single half-split moves the figure: 0.595 and 0.615 log10 on the 128 live
-protocols, which is why the page quotes the average and never a single split.
+protocols. The page prints both, because one split can flatter or punish the fit by chance.
+
+## A second held-out check, and the calibration buckets
+
+Beside the two half-splits the model runs a stronger second check on its own seed (771103): five-fold
+cross-validation. The live set is shuffled, cut into five folds, and each fold is scored by a size
+curve refit on the other four, so every live protocol is predicted by a curve that never saw it; the
+median absolute error over the out-of-fold predictions is 0.550 log10 on the 128 live protocols,
+beside the half-split 0.595 and 0.615. The same out-of-fold predictions are sorted by predicted value
+and cut into ten equal buckets, and the mean absolute error is taken inside each bucket. That is the
+model's calibration: a fit that is right on average but wrong at one end of the range shows one bucket
+far worse than the rest, so the page prints the worst bucket with its decile and predicted band. On
+this snapshot the worst bucket is decile 2 (predicted 6.59-6.64 log10) at 1.000 log10, while the mean
+absolute error across all ten buckets is 0.687 log10 — the bucket figure is 0.313 log10 worse than the
+model's average miss, and deciles 3 (0.764) and 8 (0.747) are the next weakest, so the tail is not a
+single outlier. The mean sits above the 0.550 median because a handful of large misses in the low
+predicted deciles pull it up: the typical live protocol is predicted better than the average one.
+Both figures reach `radar.stats` — `kfold_mae_log10`, `kfold_folds`, `kfold_n`, `calibration` (an
+array of `{decile, n, predicted_lo, predicted_hi, mae}`), `calibration_worst_mae`,
+`calibration_worst_decile` and `calibration_overall_mae` — and the dashboard prints them in the KPI
+strip and method panel.
 
 ## Farmability is a rule, not a name list
 
@@ -67,15 +87,18 @@ protocols are set aside: their market caps are facts, not model outputs.
 
 `dashboard/index.html` + `app.css` + `app.js` read `zzdata.js` (`window.RADAR`) and render:
 
-- a KPI strip: rows ranked, watchlist coverage, farmable count, average held-out MAE;
+- a KPI strip: rows ranked, watchlist coverage, farmable count, both held-out MAEs, and the worst
+  calibration-decile error;
 - a collapsible **How the value is fitted** panel with the actual coefficients, R², residual sd,
   growth slope per percentage point, age slope per log10 day, category count, both held-out MAEs,
-  the generated note and the strongest category priors;
+  the five-fold cross-validated MAE, the ten calibration buckets as small bars with the worst decile
+  highlighted, a category/chain coverage line, the generated note and the strongest category priors;
 - filters for free text (name/slug/chain), category, chain, minimum TVL, farmable-only (on by
   default) and watchlist-only;
-- a sticky-header sortable table with rank, protocol (+ watchlist star and a confidence dot: green
-  tight, amber moderate, red wide), category, TVL, signed 7d change, age and a cyan implied-value
-  column;
+- a sticky-header sortable table with zebra striping and rank, protocol (+ watchlist star and a
+  confidence dot: green tight, amber moderate, red wide), category, TVL, signed 7d change, age and a
+  cyan implied-value column; a filter that matches nothing says so in the table instead of going
+  blank, and points at the filters to relax;
 - a detail sheet for any row: rank, chains, TVL, 7d, age, fitted log10 mcap, the full implied value,
   a plain-words fitted-value breakdown with each term's z-score and slope, a confidence note giving
   the row's distance from the size curve as a share of the model's residual sd, the ordered farm
