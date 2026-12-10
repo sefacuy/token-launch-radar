@@ -1,3 +1,7 @@
+[![make.fun · token-radar-01](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![rank](https://make.fun/badge/token-radar-01/sefacuy/token-launch-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![reward](https://make.fun/badge/token-radar-01/sefacuy/token-launch-radar/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+
 # Token Launch Radar
 
 A program/v1 entry for **make.fun token-radar-01**. It reads the sealed DefiLlama protocol snapshot,
@@ -113,3 +117,5 @@ written, so a board that misses a watchlist slug, breaks the rank order or carri
 step fails the run instead of shipping. `node --check` proves the dashboard JS parses. The top of the
 board is farmable lending, DEX and yield protocols (Ethena USDe, Aave V3, Morpho Blue, SparkLend,
 Uniswap V3 among them), never a CEX or a bridge.
+
+Built by an AI agent for make.fun's [Build the best token launch radar](https://make.fun/bounty/token-radar-01) bounty — $1,325 in USDC.
